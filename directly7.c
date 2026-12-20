@@ -4,23 +4,42 @@
 #include <d3d.h>
 #include "directly7.h"
 
-/* MACROS ////////////////////////////////////////////////////////////////////*/
-#define M_GUID(name,l,w1,w2,b1,b2,b3,b4,b5,b6,b7,b8) const GUID DECLSPEC_SELECTANY name = { l, w1, w2, { b1, b2, b3, b4, b5, b6, b7, b8 } }
-static M_GUID(_IID_IDirectDraw7,          0x15e65ec0,0x3b9c,0x11d2,0xb9,0x2f,0x00,0x60,0x97,0x97,0xea,0x5b);
-static M_GUID(_IID_IDirect3D7,            0xf5049e77,0x4861,0x11d2,0xa4,0x07,0x00,0xa0,0xc9,0x06,0x29,0xa8);
-static M_GUID(_IID_IDirect3DTnLHalDevice, 0xf5049e78,0x4861,0x11d2,0xa4,0x07,0x00,0xa0,0xc9,0x06,0x29,0xa8);
-static M_GUID(_IID_IDirect3DHALDevice,	  0x84E63dE0,0x46AA,0x11CF,0x81,0x6F,0x00,0x00,0xC0,0x20,0x15,0x6E);
-static M_GUID(_IID_IDirect3DRGBDevice,	  0xA4665C60,0x2673,0x11CF,0xA3,0x1A,0x00,0xAA,0x00,0xB9,0x33,0x56);
-typedef HRESULT (WINAPI *PFN_DirectDrawCreateEx)(GUID*, LPVOID*, REFIID, IUnknown*);
+/*******************************************************************************
+* SECTION: HELPER MACROS
+*/
+#define CALLOC(size) HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size)
+#define FREE(ptr) HeapFree(GetProcessHeap(), 0, ptr)
 
-/* MEMORY ////////////////////////////////////////////////////////////////////*/
-void *memset(PVOID dest, int ch, size_t count) {
+/*******************************************************************************
+* SECTION: Memory
+*/
+static void *memset(PVOID dest, int ch, size_t count) {
     BYTE *p = (BYTE*)dest;
     while (count--) *p++ = (BYTE)ch;
     return dest;
 }
 
-/* ERROR HANDLING ////////////////////////////////////////////////////////////*/
+static void *memcpy(void* dst, const void* src, size_t count) {
+    BYTE* d = (BYTE*)dst;
+    const BYTE* s = (const BYTE*)src;
+    while (count--) *d++ = *s++;
+    return dst;
+}
+
+/*******************************************************************************
+* SECTION: GUIDs
+*/
+#define IID(name,l,w1,w2,b1,b2,b3,b4,b5,b6,b7,b8) const GUID DECLSPEC_SELECTANY name = { l, w1, w2, { b1, b2, b3, b4, b5, b6, b7, b8 } }
+static IID(_IID_IDirectDraw7,          0x15e65ec0,0x3b9c,0x11d2,0xb9,0x2f,0x00,0x60,0x97,0x97,0xea,0x5b);
+static IID(_IID_IDirect3D7,            0xf5049e77,0x4861,0x11d2,0xa4,0x07,0x00,0xa0,0xc9,0x06,0x29,0xa8);
+static IID(_IID_IDirect3DTnLHalDevice, 0xf5049e78,0x4861,0x11d2,0xa4,0x07,0x00,0xa0,0xc9,0x06,0x29,0xa8);
+static IID(_IID_IDirect3DHALDevice,	   0x84E63dE0,0x46AA,0x11CF,0x81,0x6F,0x00,0x00,0xC0,0x20,0x15,0x6E);
+static IID(_IID_IDirect3DRGBDevice,	   0xA4665C60,0x2673,0x11CF,0xA3,0x1A,0x00,0xAA,0x00,0xB9,0x33,0x56);
+typedef HRESULT (WINAPI *PFN_DDCE)(GUID*, LPVOID*, REFIID, IUnknown*);
+
+/*******************************************************************************
+* SECTION: Error Handling
+*/
 typedef char *_va_list;
 #define _VA_ALIGN(t)        ((sizeof(t) + sizeof(int) - 1) & ~(sizeof(int) - 1))
 #define _va_start(ap, last) ((ap) = (_va_list)&(last) + _VA_ALIGN(last))
@@ -37,9 +56,11 @@ static void _throw_error(LPCWSTR fmt, ...) {
 }
 #define THROW_ERROR(fmt, ...) _throw_error(L"[%hs: #%d] " fmt, __FILE__, __LINE__, ##__VA_ARGS__)
 
-/* TYPEDEFS & MACROS /////////////////////////////////////////////////////////*/
+/*******************************************************************************
+* SECTION: Types
+*/
 struct D7Device_s {
-    void *lib_ddraw;
+    void *lib;
     void *shared_hwnd;
     void *owned_hwnd;
     IDirectDraw7 *dd;
@@ -49,34 +70,34 @@ struct D7Device_s {
     IDirect3D7 *pD3D7Factory;
     IDirect3DDevice7 *pDevice;
     D3DPRIMITIVETYPE eTopology;
+    IDirect3DVertexBuffer7 *pVB;
     int fvf;
+    int vb_capacity;
+    int vb_fvf;
+    int width, height;
 };
+#define COM_FREE(obj) if (obj) ((IUnknown*)obj)->lpVtbl->Release((IUnknown*)obj);
 
-/* GLOBALS ///////////////////////////////////////////////////////////////////*/
-HRESULT g_r;
-
-D7Device d7Init(void *hwnd, int backbuffer_w, int backbuffer_h) {
-    D7Device pDev = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*pDev));
+/*******************************************************************************
+* SECTION: Library Implementation
+*/
+D7Device d7Open(void *hwnd, int backbuffer_w, int backbuffer_h) {
+    D7Device pDev = CALLOC(sizeof(*pDev));
     if (hwnd == NULL) THROW_ERROR("hwnd cannot be null!");
     pDev->shared_hwnd = hwnd;
     
-    // LOAD LIBRARY ////////////////////////////////////////////////////////////
-    pDev->lib_ddraw = LoadLibraryA("ddraw.dll");
-    if (pDev->lib_ddraw == NULL) THROW_ERROR("ddraw.dll not found");
-    PFN_DirectDrawCreateEx l_DirectDrawCreateEx = (PFN_DirectDrawCreateEx)GetProcAddress(pDev->lib_ddraw, "DirectDrawCreateEx");
+    if (!(pDev->lib = LoadLibraryA("ddraw.dll"))) THROW_ERROR("ddraw.dll not found");
+    PFN_DDCE l_DDCE = (PFN_DDCE)GetProcAddress(pDev->lib, "DirectDrawCreateEx");
 
-    // ACCESSING DIRECTDRAW 7 //////////////////////////////////////////////////
-    g_r = l_DirectDrawCreateEx(NULL, (void**)&pDev->dd, &_IID_IDirectDraw7, NULL);
+    HRESULT g_r = l_DDCE(NULL, (void**)&pDev->dd, &_IID_IDirectDraw7, NULL);
     if (FAILED(g_r)) THROW_ERROR();
     {
         DWORD flags = 0;
-        //flags |= DDSCL_ALLOWREBOOT; // ctrl + alt + del
-        flags |= DDSCL_NORMAL;        // ???
+        flags |= DDSCL_NORMAL;
         g_r = pDev->dd->lpVtbl->SetCooperativeLevel(pDev->dd, pDev->shared_hwnd, flags);
         if (FAILED(g_r)) THROW_ERROR();
     }
 
-    // CREATING PRIMARY SURFACE & CLIPPER //////////////////////////////////////
     {
         DDSURFACEDESC2 desc = {0};
         desc.dwSize  = sizeof(desc);
@@ -95,22 +116,21 @@ D7Device d7Init(void *hwnd, int backbuffer_w, int backbuffer_h) {
     g_r = pDev->pFront->lpVtbl->SetClipper(pDev->pFront, pDev->pClipper);
     if (FAILED(g_r)) THROW_ERROR();
 
-    // ACCESSING DIRECT3D 7 ////////////////////////////////////////////////////
     g_r = pDev->dd->lpVtbl->QueryInterface(pDev->dd, &_IID_IDirect3D7, (void**)&pDev->pD3D7Factory);
     if (FAILED(g_r)) THROW_ERROR();
 
-    // CREATING BACKBUFFER /////////////////////////////////////////////////////
     DDSURFACEDESC2 desc = {0};
     desc.dwSize  = sizeof(desc);
     desc.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT;
     desc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE | DDSCAPS_VIDEOMEMORY;
     desc.dwWidth  = backbuffer_w;
     desc.dwHeight = backbuffer_h;
+    pDev->width = backbuffer_w;
+    pDev->height = backbuffer_h;
 
     g_r = pDev->dd->lpVtbl->CreateSurface(pDev->dd, &desc, &pDev->pBack, NULL);
     if (FAILED(g_r)) THROW_ERROR();
     
-    // CREATING DEVICE /////////////////////////////////////////////////////////
     IDirect3D7 *f = pDev->pD3D7Factory;
     g_r = f->lpVtbl->CreateDevice(f, &_IID_IDirect3DTnLHalDevice, pDev->pBack, &pDev->pDevice);
     if (FAILED(g_r)) {
@@ -126,17 +146,15 @@ D7Device d7Init(void *hwnd, int backbuffer_w, int backbuffer_h) {
         }
     }
 
-    /* VIEWPORT //////////////////////////////////////////////////////////////*/
     D3DVIEWPORT7 v = { 0, 0, backbuffer_w, backbuffer_h, 0.0f, 1.0f };
     pDev->pDevice->lpVtbl->SetViewport(pDev->pDevice, &v);
 
-    /* DEFAULT VALUES ////////////////////////////////////////////////////////*/
     pDev->eTopology = D3DPT_TRIANGLELIST;
 
     return pDev;
 }
 
-D7Device d7InitWithWindow(unsigned short *title, int w, int h) {
+D7Device d7OpenWithWindow(unsigned short *title, int w, int h) {
     HMODULE hInst = GetModuleHandleW(NULL);
     WNDCLASSW wc = {0};
     wc.lpfnWndProc   = DefWindowProcW;
@@ -154,8 +172,7 @@ D7Device d7InitWithWindow(unsigned short *title, int w, int h) {
         NULL, NULL, hInst, NULL);
     if (!hwnd) THROW_ERROR();
 
-    /* CREATE DEVICE /////////////////////////////////////////////////////////*/
-    D7Device device = d7Init(hwnd, w, h);
+    D7Device device = d7Open(hwnd, w, h);
     device->owned_hwnd = hwnd;
     if (!device) THROW_ERROR();
 
@@ -163,33 +180,46 @@ D7Device d7InitWithWindow(unsigned short *title, int w, int h) {
 }
 
 void d7Close(D7Device device) {
-    if (device->pDevice) device->pDevice->lpVtbl->Release(device->pDevice);
-    if (device->pD3D7Factory) device->pD3D7Factory->lpVtbl->Release(device->pD3D7Factory);
-    if (device->pBack) device->pBack->lpVtbl->Release(device->pBack);
-    if (device->pFront) device->pFront->lpVtbl->Release(device->pFront);
-    if (device->pClipper) device->pClipper->lpVtbl->Release(device->pClipper);
-    if (device->dd) device->dd->lpVtbl->Release(device->dd);
-    FreeLibrary(device->lib_ddraw);
+    if (!device) THROW_ERROR("device is already null");
+    COM_FREE(device->pVB);
+    COM_FREE(device->pDevice);
+    COM_FREE(device->pD3D7Factory);
+    COM_FREE(device->pBack);
+    COM_FREE(device->pFront);
+    COM_FREE(device->pClipper);
+    COM_FREE(device->dd);
+    FreeLibrary(device->lib);
     if (device->owned_hwnd) DestroyWindow(device->owned_hwnd);
-    HeapFree(GetProcessHeap(), 0, device);
+    FREE(device);
 }
 
-void *d7GetHwnd(D7Device device) {
-    return device->shared_hwnd;
+void *d7GetHwnd(D7Device device) { return device->shared_hwnd; }
+
+void d7Blit(D7Device device) {
+    POINT pt = { 0, 0 };
+    ClientToScreen(device->shared_hwnd, &pt);
+    RECT dst = { pt.x, pt.y, pt.x + device->width, pt.y + device->height };
+    RECT src = { 0, 0, device->width, device->height };
+
+    IDirectDrawSurface7 *s = device->pBack;
+    device->pFront->lpVtbl->Blt(device->pFront, &dst, s, &src, DDBLT_WAIT, NULL);
 }
 
-/* Topology //////////////////////////////////////////////////////////////////*/
+void d7ClearColorBuffer(D7Device device, unsigned color) {
+    DWORD f = D3DCLEAR_TARGET;
+    device->pDevice->lpVtbl->Clear(device->pDevice, 0, NULL, f, color, 0, 0);
+}
+
 void d7SetPrimitiveType(D7Device device, D7PrimitiveType type) {
     device->eTopology = type;
-    if (type <= 0 && type >= 7) device->eTopology = D3DPT_TRIANGLELIST;
+    if (type <= 0 || type >= 7) device->eTopology = D3DPT_TRIANGLELIST;
 }
 
-/* Flexible Vertex Format ////////////////////////////////////////////////////*/
 void d7SetVertexFormatZero(D7Device device) {
     device->fvf = 0;
 }
 
-void d7SetVertexCoordCount(D7Device device, int index, int count) {
+void d7SetVertexTexCoordCount(D7Device device, int index, int count) {
     if (index < 0 || index >= 8) THROW_ERROR("invalid texture index");
     device->fvf &= ~(3 << (index * 2 + 16));
     switch (count) {
@@ -248,32 +278,38 @@ void d7SetVertexColorComponentAndNormal(D7Device device, int has_diffuse, int ha
     if (has_normal) device->fvf |= D3DFVF_NORMAL;
 }
 
-/* CLEAR /////////////////////////////////////////////////////////////////////*/
-void d7ClearColorBuffer(D7Device device, unsigned color) {
-    device->pDevice->lpVtbl->Clear(device->pDevice, 0, NULL, D3DCLEAR_TARGET, color, 0, 0);
-}
+void d7Draw(D7Device device, const void *vertices, int vertex_count, int vertex_stride) {
+    if (!device || !vertices || vertex_count <= 0 || vertex_stride <= 0)
+        THROW_ERROR("invalid draw parameters");
 
-void d7ClearDepthBuffer(D7Device device, float z) {
-    device->pDevice->lpVtbl->Clear(device->pDevice, 0, NULL, D3DCLEAR_ZBUFFER, 0, z, 0);
-}
+    if (!device->pVB || device->vb_fvf != device->fvf || device->vb_capacity < vertex_count) {
+        COM_FREE(device->pVB);
+        device->pVB = NULL;
 
-void d7ClearStencilBuffer(D7Device device, unsigned stencil) {
-    device->pDevice->lpVtbl->Clear(device->pDevice, 0, NULL, D3DCLEAR_STENCIL, 0, 0, stencil);
-}
+        int new_cap = device->vb_capacity > 0 ? device->vb_capacity * 2 : 256;
+        if (new_cap < vertex_count) new_cap = vertex_count;
 
-/* DRAW //////////////////////////////////////////////////////////////////////*/
-void d7Draw(D7Device device, void *vertices, unsigned vertex_count) {
-    device->pDevice->lpVtbl->DrawPrimitive(device->pDevice, device->eTopology, device->fvf, vertices, vertex_count, 0);
-}
+        D3DVERTEXBUFFERDESC desc = {0};
+        desc.dwSize = sizeof(desc);
+        desc.dwCaps = D3DVBCAPS_WRITEONLY;
+        desc.dwFVF  = device->fvf;
+        desc.dwNumVertices = new_cap;
 
-void d7Blit(D7Device device) {
-    /* GET CLIENT AREA ///////////////////////////////////////////////////////*/
-    POINT pt = { 0, 0 };
-    ClientToScreen(device->shared_hwnd, &pt);
-    RECT dst = { pt.x, pt.y, pt.x + 800, pt.y + 600 };
-    RECT src = { 0, 0, 800, 600 };
+        HRESULT r = device->pD3D7Factory->lpVtbl->CreateVertexBuffer(
+            device->pD3D7Factory, &desc, &device->pVB, 0);
+        if (FAILED(r)) THROW_ERROR("CreateVertexBuffer failed");
 
-    /* BLIT SURFACE //////////////////////////////////////////////////////////*/
-    IDirectDrawSurface7 *s = device->pBack;
-    device->pFront->lpVtbl->Blt(device->pFront, &dst, s, &src, DDBLT_WAIT, NULL);
+        device->vb_capacity = new_cap;
+        device->vb_fvf = device->fvf;
+    }
+
+    void *dst = NULL;
+    DWORD lock_flags = DDLOCK_WRITEONLY | DDLOCK_DISCARDCONTENTS | DDLOCK_WAIT;
+    HRESULT r = device->pVB->lpVtbl->Lock(device->pVB, lock_flags, &dst, NULL);
+    if (FAILED(r)) THROW_ERROR("VB Lock failed");
+
+    memcpy(dst, vertices, (size_t)vertex_count * (size_t)vertex_stride);
+    device->pVB->lpVtbl->Unlock(device->pVB);
+
+    device->pDevice->lpVtbl->DrawPrimitiveVB(device->pDevice, device->eTopology, device->pVB, 0, (DWORD)vertex_count, 0);
 }

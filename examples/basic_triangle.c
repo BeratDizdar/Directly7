@@ -7,7 +7,7 @@ typedef struct Vertex {
 } Vertex;
 
 void _start() {
-    D7Device d = d7InitWithWindow(L"D3D7 - Basic Triangle", 800, 600);
+    D7Device d = d7OpenWithWindow(L"D3D7 - Basic Triangle", 800, 600);
 
     Vertex v[] = {
         {400, 150, 0, 1, 0xffff0000},
@@ -27,7 +27,7 @@ void _start() {
         if (GetAsyncKeyState(VK_ESCAPE)) break;
 
         d7ClearColorBuffer(d, 0xff660000);
-        d7Draw(d, v, 3);
+        d7Draw(d, v, 3, sizeof(Vertex));
         d7Blit(d);
         Sleep(1);
     }
