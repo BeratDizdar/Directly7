@@ -5,56 +5,18 @@
 #include "directly7.h"
 
 /*******************************************************************************
-* SECTION: HELPER MACROS
-*/
+ * SECTION: HELPER FUNCTIONS & MACROS
+ */
 #define CALLOC(size) HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size)
 #define FREE(ptr) HeapFree(GetProcessHeap(), 0, ptr)
-
-/*******************************************************************************
-* SECTION: Memory
-*/
-static void *memset(PVOID dest, int ch, size_t count) {
-    BYTE *p = (BYTE*)dest;
-    while (count--) *p++ = (BYTE)ch;
-    return dest;
-}
-
-static void *memcpy(void* dst, const void* src, size_t count) {
-    BYTE* d = (BYTE*)dst;
-    const BYTE* s = (const BYTE*)src;
-    while (count--) *d++ = *s++;
-    return dst;
-}
-
-/*******************************************************************************
-* SECTION: GUIDs
-*/
-#define IID(name,l,w1,w2,b1,b2,b3,b4,b5,b6,b7,b8) const GUID DECLSPEC_SELECTANY name = { l, w1, w2, { b1, b2, b3, b4, b5, b6, b7, b8 } }
-static IID(_IID_IDirectDraw7,          0x15e65ec0,0x3b9c,0x11d2,0xb9,0x2f,0x00,0x60,0x97,0x97,0xea,0x5b);
-static IID(_IID_IDirect3D7,            0xf5049e77,0x4861,0x11d2,0xa4,0x07,0x00,0xa0,0xc9,0x06,0x29,0xa8);
-static IID(_IID_IDirect3DTnLHalDevice, 0xf5049e78,0x4861,0x11d2,0xa4,0x07,0x00,0xa0,0xc9,0x06,0x29,0xa8);
-static IID(_IID_IDirect3DHALDevice,	   0x84E63dE0,0x46AA,0x11CF,0x81,0x6F,0x00,0x00,0xC0,0x20,0x15,0x6E);
-static IID(_IID_IDirect3DRGBDevice,	   0xA4665C60,0x2673,0x11CF,0xA3,0x1A,0x00,0xAA,0x00,0xB9,0x33,0x56);
-typedef HRESULT (WINAPI *PFN_DDCE)(GUID*, LPVOID*, REFIID, IUnknown*);
-
-/*******************************************************************************
-* SECTION: Error Handling
-*/
-typedef char *_va_list;
-#define _VA_ALIGN(t)        ((sizeof(t) + sizeof(int) - 1) & ~(sizeof(int) - 1))
-#define _va_start(ap, last) ((ap) = (_va_list)&(last) + _VA_ALIGN(last))
-#define _va_end(ap)         ((ap) = (_va_list)0)
-
-static void _throw_error(LPCWSTR fmt, ...) {
-    WCHAR buf[1024];
-    _va_list ap;
-    _va_start(ap, fmt);
-    int len = wvsprintfW(buf, fmt, ap);
-    _va_end(ap);
-    MessageBoxW(NULL, buf, L"DirectX7 Error", MB_OK | MB_ICONERROR);
-    ExitProcess(1);
-}
+extern void _throw_error(LPCWSTR fmt, ...);
 #define THROW_ERROR(fmt, ...) _throw_error(L"[%hs: #%d] " fmt, __FILE__, __LINE__, ##__VA_ARGS__)
+extern void *memset(PVOID dest, int ch, size_t count);
+extern void *memcpy(void* dst, const void* src, size_t count);
+extern HWND _create_window(unsigned short *title, int w, int h);
+extern void _create_device(IDirectDraw7 *dd, IDirect3D7 *factory, IDirectDrawSurface7 **backbuffer, int w, int h, IDirect3DDevice7 **device);
+extern void _create_framebuffer(IDirectDraw7 *dd, void *hwnd, IDirectDrawClipper **clipper, IDirectDrawSurface7 **surface);
+extern void _create_d3d7(void *hwnd, void **libddraw, IDirectDraw7 **dd, IDirect3D7 **d3d7);
 
 /*******************************************************************************
 * SECTION: Types
@@ -85,91 +47,22 @@ D7Device d7Open(void *hwnd, int backbuffer_w, int backbuffer_h) {
     D7Device pDev = CALLOC(sizeof(*pDev));
     if (hwnd == NULL) THROW_ERROR("hwnd cannot be null!");
     pDev->shared_hwnd = hwnd;
-    
-    if (!(pDev->lib = LoadLibraryA("ddraw.dll"))) THROW_ERROR("ddraw.dll not found");
-    PFN_DDCE l_DDCE = (PFN_DDCE)GetProcAddress(pDev->lib, "DirectDrawCreateEx");
-
-    HRESULT g_r = l_DDCE(NULL, (void**)&pDev->dd, &_IID_IDirectDraw7, NULL);
-    if (FAILED(g_r)) THROW_ERROR();
-    {
-        DWORD flags = 0;
-        flags |= DDSCL_NORMAL;
-        g_r = pDev->dd->lpVtbl->SetCooperativeLevel(pDev->dd, pDev->shared_hwnd, flags);
-        if (FAILED(g_r)) THROW_ERROR();
-    }
-
-    {
-        DDSURFACEDESC2 desc = {0};
-        desc.dwSize  = sizeof(desc);
-        desc.dwFlags = DDSD_CAPS;
-        desc.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE;
-        g_r = pDev->dd->lpVtbl->CreateSurface(pDev->dd, &desc, &pDev->pFront, NULL);
-        if (FAILED(g_r)) THROW_ERROR();
-    }
-
-    g_r = pDev->dd->lpVtbl->CreateClipper(pDev->dd, 0, &pDev->pClipper, NULL);
-    if (FAILED(g_r)) THROW_ERROR();
-
-    g_r = pDev->pClipper->lpVtbl->SetHWnd(pDev->pClipper, 0, pDev->shared_hwnd);
-    if (FAILED(g_r)) THROW_ERROR();
-    
-    g_r = pDev->pFront->lpVtbl->SetClipper(pDev->pFront, pDev->pClipper);
-    if (FAILED(g_r)) THROW_ERROR();
-
-    g_r = pDev->dd->lpVtbl->QueryInterface(pDev->dd, &_IID_IDirect3D7, (void**)&pDev->pD3D7Factory);
-    if (FAILED(g_r)) THROW_ERROR();
-
-    DDSURFACEDESC2 desc = {0};
-    desc.dwSize  = sizeof(desc);
-    desc.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT;
-    desc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE | DDSCAPS_VIDEOMEMORY;
-    desc.dwWidth  = backbuffer_w;
-    desc.dwHeight = backbuffer_h;
     pDev->width = backbuffer_w;
     pDev->height = backbuffer_h;
-
-    g_r = pDev->dd->lpVtbl->CreateSurface(pDev->dd, &desc, &pDev->pBack, NULL);
-    if (FAILED(g_r)) THROW_ERROR();
+    pDev->eTopology = D3DPT_TRIANGLELIST;
     
-    IDirect3D7 *f = pDev->pD3D7Factory;
-    g_r = f->lpVtbl->CreateDevice(f, &_IID_IDirect3DTnLHalDevice, pDev->pBack, &pDev->pDevice);
-    if (FAILED(g_r)) {
-        g_r = f->lpVtbl->CreateDevice(f, &_IID_IDirect3DHALDevice, pDev->pBack, &pDev->pDevice);
-        if (FAILED(g_r)) {
-            if (pDev->pBack) pDev->pBack->lpVtbl->Release(pDev->pBack);
-            desc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY;
-            g_r = pDev->dd->lpVtbl->CreateSurface(pDev->dd, &desc, &pDev->pBack, NULL);
-            if (FAILED(g_r)) THROW_ERROR();
-
-            g_r = f->lpVtbl->CreateDevice(f, &_IID_IDirect3DRGBDevice, pDev->pBack, &pDev->pDevice);
-            if (FAILED(g_r)) THROW_ERROR();
-        }
-    }
+    _create_d3d7(pDev->shared_hwnd, &pDev->lib, &pDev->dd, &pDev->pD3D7Factory);
+    _create_framebuffer(pDev->dd, pDev->shared_hwnd, &pDev->pClipper, &pDev->pFront);
+    _create_device(pDev->dd, pDev->pD3D7Factory, &pDev->pBack, backbuffer_w, backbuffer_h, &pDev->pDevice);
 
     D3DVIEWPORT7 v = { 0, 0, backbuffer_w, backbuffer_h, 0.0f, 1.0f };
     pDev->pDevice->lpVtbl->SetViewport(pDev->pDevice, &v);
-
-    pDev->eTopology = D3DPT_TRIANGLELIST;
 
     return pDev;
 }
 
 D7Device d7OpenWithWindow(unsigned short *title, int w, int h) {
-    HMODULE hInst = GetModuleHandleW(NULL);
-    WNDCLASSW wc = {0};
-    wc.lpfnWndProc   = DefWindowProcW;
-    wc.hInstance     = hInst;
-    wc.lpszClassName = title;
-    wc.hCursor       = LoadCursorA(NULL, IDC_ARROW);
-    RegisterClassW(&wc);
-
-    RECT rc = { 0, 0, w, h };
-    AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-    HWND hwnd = CreateWindowExW(0, title, title,
-        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-        CW_USEDEFAULT, CW_USEDEFAULT,
-        rc.right - rc.left, rc.bottom - rc.top,
-        NULL, NULL, hInst, NULL);
+    HWND hwnd = _create_window(title, w, h);
     if (!hwnd) THROW_ERROR();
 
     D7Device device = d7Open(hwnd, w, h);
